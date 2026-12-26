@@ -176,6 +176,18 @@ def api_status():
         'override_temp': float(water_config.get('override_temp', 55.0)),
     }
 
+    manual_config = config.get('manual', {})
+    manual_until = float(manual_config.get('until', 0) or 0)
+    manual_mode = str(manual_config.get('mode', 'auto')).strip().lower()
+    manual = {
+        'mode': manual_mode,
+        'until': manual_until,
+        'reason': str(manual_config.get('reason', '')),
+        'boost_settemp': float(manual_config.get('boost_settemp', 55.0)),
+        'active': (manual_mode != 'auto'
+                   and (manual_until <= 0 or manual_until > now.timestamp())),
+    }
+
     return flask.jsonify({
         'now': now.isoformat(),
         'max_sensor_age_s': max_age,
@@ -183,6 +195,7 @@ def api_status():
         'boiler': boiler,
         'outdoor': outdoor,
         'water': water,
+        'manual': manual,
         'last_decision': last_decision,
     })
 

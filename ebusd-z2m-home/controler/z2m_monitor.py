@@ -187,6 +187,13 @@ def decision_fields(decision, loop_number):
         fields['curve_settemp'] = float(outdoor['curve_settemp'])
     if outdoor.get('trim') is not None:
         fields['curve_trim'] = float(outdoor['trim'])
+    manual = decision.get('manual') or {}
+    fields['manual_active'] = bool(manual.get('active'))
+    fields['manual_mode'] = manual.get('mode') or 'auto'
+    if manual.get('until'):
+        fields['manual_until'] = float(manual['until'])
+    if manual.get('reason'):
+        fields['manual_reason'] = str(manual['reason'])
     for room, entry in decision['rooms'].items():
         fields[f'{room}_setpoint'] = float(entry['setpoint'])
         fields[f'{room}_stale'] = bool(entry['stale'])
@@ -256,6 +263,7 @@ def main():
             schedule = schedule_for_now(config['schedule'])
             decision = decide(schedule, config['rooms'], latest_temps,
                               config['controller'], config['water'],
+                              manual_config=config.get('manual'),
                               outdoor=outdoor)
         except Exception:
             log.exception('could not compute decision; keeping previous decision')

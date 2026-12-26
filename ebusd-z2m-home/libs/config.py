@@ -59,8 +59,8 @@ CONTROLLER_DEFAULTS = {
     'valve_off_temp': 16.0,
     'valve_on_temp': 24.0,
     'settemp_min': 40.0,
-    'podiff': json.dumps({'-0.25': 45, '-0.5': 50, '-2': 60}, sort_keys=True),
-    'jodiff': json.dumps({'-0.5': 40, '-1': 45, '-2': 50}, sort_keys=True),
+    'podiff': json.dumps({'-0.1': 2, '-0.2': 5, '-0.5': 10}, sort_keys=True),
+    'jodiff': json.dumps({'-0.1': 2, '-0.2': 5, '-0.5': 10}, sort_keys=True),
     'max_sensor_age_s': 900.0,
     'fallback_mode': 'skip',
     'loop_interval_s': 120.0,
@@ -94,10 +94,22 @@ WATER_DEFAULTS = {
     'override_until': 0.0,
 }
 
+# Manual override written by the LLM agent (or a human) to force/block the boiler.
+# mode 'off' blocks the burner (piec_off=1); 'boost' forces it on at >= boost_settemp;
+# 'auto' = no override. `until` is a unix timestamp (0 = no expiry: the override stays
+# active until it is cleared back to 'auto').
+MANUAL_DEFAULTS = {
+    'mode': 'auto',
+    'until': 0.0,
+    'reason': '',
+    'boost_settemp': 55.0,
+}
+
 DEFAULTS = {
     'schedule': SCHEDULE_DEFAULTS,
     'controller': CONTROLLER_DEFAULTS,
     'water': WATER_DEFAULTS,
+    'manual': MANUAL_DEFAULTS,
     'rooms': {room: json.dumps(values, sort_keys=True)
               for room, values in ROOM_DEFAULTS.items()},
 }
@@ -149,6 +161,8 @@ def _allowed_fields(section):
         return set(CONTROLLER_DEFAULTS)
     if section == 'water':
         return set(WATER_DEFAULTS)
+    if section == 'manual':
+        return set(MANUAL_DEFAULTS)
     return None
 
 
@@ -213,6 +227,15 @@ def _normalize_section(section, values):
     if section == 'rooms':
         for room, raw in values.items():
             result[room] = json.dumps(_loads(raw), sort_keys=True)
+        return result
+    if section == 'manual':
+        for key, value in values.items():
+            if key in ('until', 'boost_settemp'):
+                result[key] = _as_float(value)
+            elif key == 'mode':
+                result[key] = str(value).strip().lower()
+            else:
+                result[key] = value
         return result
     return dict(values)
 
@@ -352,6 +375,26 @@ def validate_section(section, values):
             for key in ROOM_FIELDS & set(room_config):
                 if not isinstance(room_config[key], str) or not room_config[key].strip():
                     errors.append(f'room {room!r}.{key} must be a non-empty string')
+
+    elif section == 'manual':
+        for key, value in values.items():
+            if key == 'mode':
+                if value not in ('auto', 'off', 'boost'):
+                    errors.append(
+                        f"mode must be one of 'auto', 'off', 'boost', got {value!r}")
+            elif key in ('until', 'boost_settemp'):
+                try:
+                    number = _as_float(value)
+                except (TypeError, ValueError):
+                    errors.append(f'{key} must be a number, got {value!r}')
+                    continue
+                if number < 0:
+                    errors.append(f'{key} must not be negative')
+                if key == 'boost_settemp' and not 20 <= number <= 80:
+                    errors.append('boost_settemp must be between 20 and 80')
+            elif key == 'reason':
+                if not isinstance(value, str):
+                    errors.append('reason must be a string')
 
     return not errors, errors
 
@@ -503,7 +546,8 @@ def schedule_for_now(schedule, now=None):
 __all__ = [
     'PERIODS', 'DEFAULT_ROOMS', 'PERIOD_TIME_FIELDS', 'TIME_FIELDS',
     'ROOM_FIELDS', 'ROOM_DEFAULTS', 'SCHEDULE_DEFAULTS',
-    'CONTROLLER_DEFAULTS', 'WATER_DEFAULTS', 'DEFAULTS', 'SECTIONS',
+    'CONTROLLER_DEFAULTS', 'WATER_DEFAULTS', 'MANUAL_DEFAULTS', 'DEFAULTS',
+    'SECTIONS',
     'ConfigError', 'validate_section', 'read_section', 'load_config',
     'save_config', 'schedule_for_now',
 ]

@@ -252,23 +252,20 @@ function renderController() {
                         controller.curve_max_age_s, 'data-cfield');
     html += numberLabel('curve_off_temp', 'Curve-only heating above outdoor (°C)',
                         controller.curve_off_temp, 'data-cfield');
-    html += numberLabel('curve_trim_k', 'Room trim (°C per °C)',
-                        controller.curve_trim_k, 'data-cfield');
-    html += numberLabel('curve_trim_max', 'Room trim limit (°C)',
-                        controller.curve_trim_max, 'data-cfield');
     html += '</div>';
     html += '<label>curve (outdoor:settemp JSON)<textarea rows="7" ' +
             'data-cfield="curve">' +
             esc(JSON.stringify(parseJson(controller.curve, {}), null, 2)) +
             '</textarea></label>';
     html += '<p class="hint">The curve sets the boiler flow temperature from the ' +
-            'outdoor reading; the rooms still decide whether the boiler runs ' +
-            '(piec_off) and can trim the curve by the configured amount.</p>';
-    html += '<label>podiff (threshold:settemp JSON, fallback)<textarea rows="5" ' +
+            'outdoor reading; the rooms decide whether the boiler runs (piec_off) ' +
+            'and their deficit adds the podiff/jodiff modifier to the curve/base ' +
+            'setpoint (e.g. -0.2 → +5°C, so -10°C outdoors gives 53 + 5 = 58°C).</p>';
+    html += '<label>podiff (threshold:modifier °C JSON, added to base)<textarea rows="5" ' +
             'data-cfield="podiff">' +
             esc(JSON.stringify(parseJson(controller.podiff, {}), null, 2)) +
             '</textarea></label>';
-    html += '<label>jodiff (threshold:settemp JSON, fallback)<textarea rows="5" ' +
+    html += '<label>jodiff (threshold:modifier °C JSON, added to base)<textarea rows="5" ' +
             'data-cfield="jodiff">' +
             esc(JSON.stringify(parseJson(controller.jodiff, {}), null, 2)) +
             '</textarea></label>';

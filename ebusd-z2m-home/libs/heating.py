@@ -145,7 +145,7 @@ def _entry(setpoint, temp=None, age_s=None, stale=True):
 
 
 def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
-           water_config=None, now=None, outdoor=None):
+           water_config=None, manual_config=None, now=None, outdoor=None):
     """Compute valve/boiler decisions without touching MQTT or InfluxDB.
 
     schedule_for_now: (period, {room: setpoint}) as returned by config.schedule_for_now
@@ -153,6 +153,7 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
     latest_temps:     {room: {'value': float|None, 'age_s': float|None}}
     controller_config: controller section (dict)
     water_config:     water section (dict) - defaults to always-on DHW
+    manual_config:    manual section (dict) - mode auto/off/boost override
     outdoor:          {'value': float|None, 'age_s': float|None} outside temperature
     """
     now = now or datetime.now()
@@ -177,8 +178,6 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
 
     curve_enabled = _truthy(controller_config.get('curve_enabled', False))
     curve_max_age = float(controller_config.get('curve_max_age_s', 3600))
-    curve_trim_k = float(controller_config.get('curve_trim_k', 3.0))
-    curve_trim_max = float(controller_config.get('curve_trim_max', 5.0))
     curve_off_temp = float(controller_config.get('curve_off_temp', 15.0))
     curve_table = parse_thresholds(controller_config.get('curve', {}))
 
@@ -275,23 +274,27 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
         smallest_value = diffs[smallest_room]
         if smallest_value < 0:
             piec_off = 0
+            table_key = 'jodiff' if smallest_room == room_priority else 'podiff'
+            modifiers = parse_thresholds(controller_config.get(table_key, {}))
+            # Accept both sign conventions for the threshold keys: -0.2 (older
+            # configs) and 0.2 both mean "room is 0.2 C below its setpoint".
+            modifiers = {(-abs(threshold) if threshold > 0 else threshold): value
+                         for threshold, value in modifiers.items()}
+            matching = [threshold for threshold in modifiers
+                        if smallest_value < threshold]
+            if matching:
+                trim = float(modifiers[min(matching)])
+            base = curve_base if curve_active else settemp_min
+            settemp = min(MAX_BOILER_SETTEMP,
+                          max(settemp_min, float(base) + trim))
             if curve_active:
-                mean_diff = sum(diffs.values()) / len(diffs)
-                trim = max(-curve_trim_max,
-                           min(curve_trim_max, curve_trim_k * -mean_diff))
-                settemp = min(MAX_BOILER_SETTEMP,
-                              max(settemp_min, curve_base + trim))
                 reason = (f'heating requested by {smallest_room} '
                           f'(diff {smallest_value:.2f}), curve '
-                          f'{curve_base:.1f} trim {trim:+.1f}')
+                          f'{curve_base:.1f} modifier {trim:+.1f}')
             else:
-                table_key = 'jodiff' if smallest_room == room_priority else 'podiff'
-                thresholds = parse_thresholds(controller_config.get(table_key, {}))
-                matching = [threshold for threshold in thresholds
-                            if smallest_value < threshold]
-                if matching:
-                    settemp = float(thresholds[min(matching)])
-                reason = f'heating requested by {smallest_room} (diff {smallest_value:.2f})'
+                reason = (f'heating requested by {smallest_room} '
+                          f'(diff {smallest_value:.2f}), base '
+                          f'{settemp_min:.1f} modifier {trim:+.1f}')
         else:
             settemp = curve_base if curve_active else settemp_min
             reason = 'all rooms at or above their setpoint'
@@ -310,6 +313,22 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
     else:
         water_active = is_now_in_windows(water_config.get('water_times', []), now)
         woda_value = woda if water_active else woda_off
+
+    # Manual override (written by the LLM agent / a human) — last word on the boiler.
+    manual_config = manual_config or {}
+    manual_mode = str(manual_config.get('mode', 'auto')).strip().lower()
+    manual_until = float(manual_config.get('until', 0) or 0)
+    manual_active = (manual_mode != 'auto'
+                     and (manual_until <= 0 or manual_until > now.timestamp()))
+    if manual_active:
+        if manual_mode == 'off':
+            piec_off = 1
+            reason = f'{reason}; manual OFF' if reason else 'manual OFF'
+        elif manual_mode == 'boost':
+            piec_off = 0
+            boost_settemp = float(manual_config.get('boost_settemp', 55.0))
+            settemp = max(settemp, boost_settemp)
+            reason = f'{reason}; manual BOOST' if reason else 'manual BOOST'
 
     return {
         'period': period,
@@ -340,6 +359,12 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
             'curve_settemp': curve_base,
             'trim': trim,
             'off_temp': curve_off_temp,
+        },
+        'manual': {
+            'active': manual_active,
+            'mode': manual_mode if manual_active else 'auto',
+            'until': manual_until,
+            'reason': str(manual_config.get('reason', '')),
         },
     }
 

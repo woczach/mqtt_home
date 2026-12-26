@@ -172,8 +172,8 @@ section (overwrite on save). Fields:
 - `controller`:
   `valve_off_temp` (16.0), `valve_on_temp` (24.0),
   `settemp_min` (40) — boiler fallback setpoint when nothing valid,
-  `podiff` (JSON string: `{"-0.25":45,"-0.5":50,"-2":60}` — threshold:settemp, current semantics),
-  `jodiff` (JSON string: `{"-0.5":40,"-1":45,"-2":50}`),
+  `podiff` (JSON string: `{"-0.1":2,"-0.2":5,"-0.5":10}` — threshold:modifier °C, added to the curve/base setpoint),
+  `jodiff` (JSON string: `{"-0.1":2,"-0.2":5,"-0.5":10}`),
   `max_sensor_age_s` (default 900 = 15 min),
   `fallback_mode` ∈ {`hold`, `safe`, `skip`} (see 3.4),
   `loop_interval_s` (120),
@@ -183,8 +183,7 @@ section (overwrite on save). Fields:
   `{"20":40,"15":40,"10":40,"5":40,"0":45,"-5":49,"-10":53,"-15":57,"-20":61}`,
   linear interpolation, floored at `settemp_min`),
   `curve_max_age_s` (3600) — outdoor reading older than this disables the curve,
-  `curve_trim_k` (3.0) / `curve_trim_max` (5.0) — room feedback may add at most
-  ±`curve_trim_max`, proportional to the mean room deficit,
+  `curve_trim_k` (3.0) / `curve_trim_max` (5.0) — legacy fields kept for config compatibility; room modulation now uses `podiff`/`jodiff` modifiers,
   `curve_off_temp` (15.0) — in curve-only fallback the boiler is enabled only below this outdoor temperature,
   `outdoor_measurement` ("esp/sypialnia") / `outdoor_field` ("value") — Influx source of the
   outdoor temperature. A room mapped to the same measurement is ignored (it is not a room).
@@ -269,8 +268,8 @@ Loop (`z2m_monitor.py`), every `loop_interval_s`:
    or, if none, send `settemp_min` + `piec_off=0`; set `fallback_active` + reason.
    With `curve_enabled` and a fresh outdoor reading, use the curve instead:
    `settemp = curve(Tout)`, `piec_off=0` only when `Tout < curve_off_temp` (the TRVs keep
-   the rooms); with a fresh outdoor reading the curve replaces `podiff`/`jodiff` and the
-   rooms only trim it by at most `curve_trim_max`.
+   the rooms); `podiff`/`jodiff` are modifier tables added on top of the curve/base
+   setpoint (e.g. outdoor -10°C → curve 53°C, room deficit >0.2°C → +5°C → 58°C).
 6. Only publish valve messages for rooms whose desired state CHANGED (or config changed);
    re-publish the boiler override every loop (the boiler does not hold SetModeOverride indefinitely).
 7. Write each decision to Influx measurement `decisions` (fields: settemp, piec_off,

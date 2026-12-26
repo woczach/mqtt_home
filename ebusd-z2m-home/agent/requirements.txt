@@ -1,0 +1,2 @@
+# Agent needs only `requests` to talk to Ollama and to the frontend REST API.
+requests>=2.31
