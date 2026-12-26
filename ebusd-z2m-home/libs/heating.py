@@ -247,6 +247,11 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
                          override_until=override_until,
                          override_reason=str(cfg.get('override_reason', '') or ''))
             if override_mode == 'close':
+                if temp is not None and setpoint > 0:
+                    try:
+                        entry['diff'] = round(float(temp) - setpoint, 2)
+                    except (TypeError, ValueError):
+                        pass
                 entry.update(valve='close', target=off_temp, action='close')
                 rooms[room] = entry
                 continue
@@ -259,7 +264,7 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
             else:
                 diff = -0.1
             diff = min(diff, -0.1)
-            entry['diff'] = diff
+            entry['diff'] = round(diff, 2)
             valid_rooms.append(room)
             fresh_rooms.append(room)
             diffs[room] = diff
@@ -284,7 +289,7 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
             elif fallback_mode == 'hold' and temp is not None and age_s is not None:
                 diff = float(temp) - setpoint
                 action = 'close' if diff >= close_margin else 'open'
-                entry.update(diff=diff, valve=action,
+                entry.update(diff=round(diff, 2), valve=action,
                              target=off_temp if action == 'close' else on_temp,
                              action=action)
             else:
@@ -300,7 +305,7 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
         valid_rooms.append(room)
         diff = float(temp) - setpoint
         action = 'close' if diff >= close_margin else 'open'
-        entry.update(diff=diff, valve=action,
+        entry.update(diff=round(diff, 2), valve=action,
                      target=off_temp if action == 'close' else on_temp,
                      action=action)
         diffs[room] = diff
