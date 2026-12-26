@@ -233,6 +233,11 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
         age_s = info.get('age_s')
         stale = temp is None or age_s is None or age_s > max_age
         entry = _entry(setpoint, temp, age_s, stale)
+        if temp is not None:
+            try:
+                entry['diff'] = round(float(temp) - setpoint, 2)
+            except (TypeError, ValueError):
+                pass
 
         override_mode = str(cfg.get('override', 'auto') or 'auto').strip().lower()
         try:
@@ -247,11 +252,6 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
                          override_until=override_until,
                          override_reason=str(cfg.get('override_reason', '') or ''))
             if override_mode == 'close':
-                if temp is not None and setpoint > 0:
-                    try:
-                        entry['diff'] = round(float(temp) - setpoint, 2)
-                    except (TypeError, ValueError):
-                        pass
                 entry.update(valve='close', target=off_temp, action='close')
                 rooms[room] = entry
                 continue
@@ -289,7 +289,7 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
             elif fallback_mode == 'hold' and temp is not None and age_s is not None:
                 diff = float(temp) - setpoint
                 action = 'close' if diff >= close_margin else 'open'
-                entry.update(diff=round(diff, 2), valve=action,
+                entry.update(valve=action,
                              target=off_temp if action == 'close' else on_temp,
                              action=action)
             else:
@@ -305,7 +305,7 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
         valid_rooms.append(room)
         diff = float(temp) - setpoint
         action = 'close' if diff >= close_margin else 'open'
-        entry.update(diff=round(diff, 2), valve=action,
+        entry.update(valve=action,
                      target=off_temp if action == 'close' else on_temp,
                      action=action)
         diffs[room] = diff
