@@ -194,8 +194,16 @@ section (overwrite on save). Fields:
   heats water; supports midnight-spanning windows (same logic as schedule periods).
   Empty list `[]` = always `woda` (current behavior). Replaces the legacy
   `water_times = ['5:00', '16:00']` idea from root `heating.py`.
-- `rooms`: fields `{Room}` = JSON string `{"measurement": "esp/tem", "value_name": "value", "zigbee": "0xa4c1384e6bcc60c6"}`.
-  - This fixes the crossed `Kuchnia`↔`Sypialnia` mapping and makes Z2M addresses configurable.
+- `rooms`: fields `{Room}` = JSON string:
+  `{"measurement": "esp/tem", "value_name": "value", "zigbee": ["0xa4c1384e6bcc60c6"], "enabled": true, "close_margin": 0.5, "override": "auto", "override_until": 0.0, "override_reason": ""}`.
+  - `zigbee` may be a single address string or a list of addresses (e.g. Salon has two
+    radiators/valves: `0xa4c1384e6bcc60c6` + `0xa4c13818b181eda9`); all receive the same
+    room setpoint.
+  - `enabled` false = room ignored by the controller (e.g. no sensor or no valve yet).
+  - `close_margin` = temperature above the room setpoint at which the valve closes
+    (Jozef 0.5 °C, Salon 1.5 °C); below it the valve is opened.
+  - `override` (`auto`/`open`/`close`) + `override_until` (unix timestamp, 0 = no expiry)
+    + `override_reason` = temporary manual room/valve override; expires automatically.
 
 ### 3.3 Watcher rewrite (fixes issue #1)
 
@@ -286,13 +294,17 @@ Outside a `water_times` window the override must contain `woda_off`, inside → 
 ### 3.5 Frontend rewrite (fixes issue #3)
 
 REST API (Flask, port 5002), JSON:
-- `GET /api/config` → all four sections (schedule, controller, water, rooms) merged, with
-  current defaults applied if missing.
+- `GET /api/config` → all sections (schedule, controller, water, manual, rooms) merged,
+  with current defaults applied if missing.
 - `PUT /api/config` → body `{section, values}` (or full config); validate:
   - HH:MM format for times; floats for temps; rooms exist; JSON strings parse;
   - reject unknown fields; on error return 400 with message.
   - Writes validated point to Influx `config` (tag `section`), overwrite.
-- `GET /api/status` → latest temp+age per room (from Influx), last `decisions` point,
+- `POST /api/override` → body `{room, action, minutes, reason}` where `room` is a room
+  name or `"all"`, `action` ∈ `auto`/`open`/`close`; sets temporary room valve overrides
+  (30/60 min etc., auto-expiring).
+- `GET /api/status` → latest temp+age per room (from Influx), room enabled/close_margin/
+  valve addresses/override state, manual boiler override, last `decisions` point,
   MQTT boiler values (from watcher-written measurements) — read-only, poll every 30 s.
 - `GET /` → `index.html`.
 
@@ -307,9 +319,11 @@ UI (single page, vanilla JS + fetch, no frameworks — keep image tiny):
   curve_trim_max, outdoor_measurement/outdoor_field.
 - Tab "Water": woda, woda_off + editable list of time windows (start/end HH:MM,
   add/remove rows, empty list = always on).
-- Tab "Rooms": per room: display name → measurement, value_name, zigbee address.
-- Tab "Status": current temps + age (colored when stale), boiler fields (FlowTemp etc.),
-  last decision summary (which valves open/closed, settemp, fallback flag).
+- Tab "Rooms": per room: enabled, measurement, value_name, valve addresses (comma
+  separated), close margin °C.
+- Tab "Status": current temps + age (colored when stale), per-room valve overrides
+  (close/open 30/60 min, auto, all rooms), manual boiler override (off/boost 30/60 min,
+  auto), boiler fields (FlowTemp etc.), last decision summary.
 - All reads/writes via `GET/PUT /api/config`; no hardcoded defaults in template.
 
 Acceptance: editing one schedule cell does NOT alter other cells (verify via Influx);

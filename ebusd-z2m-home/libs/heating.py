@@ -120,6 +120,17 @@ def _truthy(value):
     return False
 
 
+def _room_config(raw):
+    if isinstance(raw, str):
+        try:
+            value = json.loads(raw) if raw.strip() else {}
+        except (TypeError, ValueError):
+            value = {}
+    else:
+        value = raw
+    return value if isinstance(value, dict) else {}
+
+
 def _fmt(value):
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
@@ -191,11 +202,16 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
                                 t_max=MAX_BOILER_SETTEMP)
                   if curve_active else None)
 
+    rooms_config = rooms_config or {}
+    room_settings = {room: _room_config(raw)
+                     for room, raw in rooms_config.items()}
+
     rooms = {}
     diffs = {}
     valid_rooms = []
     fresh_rooms = []
     stale_rooms = []
+    auto_rooms = 0
 
     for room, raw_setpoint in setpoints.items():
         try:
@@ -203,12 +219,54 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
         except (TypeError, ValueError):
             setpoint = 0.0
 
+        cfg = room_settings.get(room)
+        if room_settings and (cfg is None or not _truthy(cfg.get('enabled', True))):
+            continue
+        cfg = cfg or {}
+        try:
+            close_margin = float(cfg.get('close_margin', 1.0))
+        except (TypeError, ValueError):
+            close_margin = 1.0
+
         info = latest_temps.get(room) or {}
         temp = info.get('value')
         age_s = info.get('age_s')
         stale = temp is None or age_s is None or age_s > max_age
         entry = _entry(setpoint, temp, age_s, stale)
 
+        override_mode = str(cfg.get('override', 'auto') or 'auto').strip().lower()
+        try:
+            override_until = float(cfg.get('override_until', 0) or 0)
+        except (TypeError, ValueError):
+            override_until = 0.0
+        override_active = (override_mode in ('open', 'close')
+                           and (override_until <= 0
+                                or override_until > now.timestamp()))
+        if override_active:
+            entry.update(override=override_mode,
+                         override_until=override_until,
+                         override_reason=str(cfg.get('override_reason', '') or ''))
+            if override_mode == 'close':
+                entry.update(valve='close', target=off_temp, action='close')
+                rooms[room] = entry
+                continue
+            entry.update(valve='open', target=on_temp, action='open')
+            if temp is not None and not stale and setpoint > 0:
+                try:
+                    diff = float(temp) - setpoint
+                except (TypeError, ValueError):
+                    diff = -0.1
+            else:
+                diff = -0.1
+            diff = min(diff, -0.1)
+            entry['diff'] = diff
+            valid_rooms.append(room)
+            fresh_rooms.append(room)
+            diffs[room] = diff
+            rooms[room] = entry
+            continue
+
+        auto_rooms += 1
         if not stale:
             fresh_rooms.append(room)
         else:
@@ -225,7 +283,7 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
                 entry.update(valve='open', target=on_temp, action='open')
             elif fallback_mode == 'hold' and temp is not None and age_s is not None:
                 diff = float(temp) - setpoint
-                action = 'close' if diff >= 1 else 'open'
+                action = 'close' if diff >= close_margin else 'open'
                 entry.update(diff=diff, valve=action,
                              target=off_temp if action == 'close' else on_temp,
                              action=action)
@@ -241,14 +299,14 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
             continue
         valid_rooms.append(room)
         diff = float(temp) - setpoint
-        action = 'close' if diff >= 1 else 'open'
+        action = 'close' if diff >= close_margin else 'open'
         entry.update(diff=diff, valve=action,
                      target=off_temp if action == 'close' else on_temp,
                      action=action)
         diffs[room] = diff
         rooms[room] = entry
 
-    fallback_active = not fresh_rooms
+    fallback_active = not fresh_rooms and auto_rooms > 0
     settemp = settemp_min
     piec_off = 1
     trim = 0.0
@@ -265,6 +323,8 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
             piec_off = 0
             reason = 'fallback: no fresh sensor data'
         for room, entry in rooms.items():
+            if entry.get('override'):
+                continue
             if fallback_mode == 'safe':
                 entry.update(valve='open', target=on_temp, action='open')
             else:
@@ -300,7 +360,12 @@ def decide(schedule_for_now, rooms_config, latest_temps, controller_config,
             reason = 'all rooms at or above their setpoint'
     else:
         settemp = curve_base if curve_active else settemp_min
-        reason = 'no heating demand (all rooms off or no diffs)'
+        if any(entry.get('override') == 'close' for entry in rooms.values()) \
+                and not any(entry.get('action') in ('open', 'close')
+                            and not entry.get('override') for entry in rooms.values()):
+            reason = 'no heating demand (rooms closed/overridden)'
+        else:
+            reason = 'no heating demand (all rooms off or no diffs)'
 
     woda = float(water_config.get('woda', 42.0))
     woda_off = float(water_config.get('woda_off', 0.0))

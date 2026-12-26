@@ -22,15 +22,25 @@ TIME_FIELDS = set(PERIOD_TIME_FIELDS.values())
 
 ROOM_DEFAULTS = {
     'Jozef': {'measurement': 'esp/tem', 'value_name': 'value',
-              'zigbee': '0xa4c138ad1d132790'},
+              'zigbee': ['0xa4c138ad1d132790'], 'enabled': True,
+              'close_margin': 0.5, 'override': 'auto',
+              'override_until': 0.0, 'override_reason': ''},
     'Kuchnia': {'measurement': 'esp/kuchnia', 'value_name': 'value',
-                'zigbee': '0xa4c138d0aa4d2b86'},
+                'zigbee': ['0xa4c138d0aa4d2b86'], 'enabled': False,
+                'close_margin': 1.0, 'override': 'auto',
+                'override_until': 0.0, 'override_reason': ''},
     'Salon': {'measurement': 'rpi_temperatura', 'value_name': 'celsius',
-              'zigbee': '0xa4c1384e6bcc60c6'},
+              'zigbee': ['0xa4c1384e6bcc60c6', '0xa4c13818b181eda9'],
+              'enabled': True, 'close_margin': 1.5, 'override': 'auto',
+              'override_until': 0.0, 'override_reason': ''},
     'Sypialnia': {'measurement': 'esp/sypialnia', 'value_name': 'value',
-                  'zigbee': '0x94deb8fffe2e751a'},
+                  'zigbee': ['0x94deb8fffe2e751a'], 'enabled': False,
+                  'close_margin': 1.0, 'override': 'auto',
+                  'override_until': 0.0, 'override_reason': ''},
 }
 ROOM_FIELDS = set(next(iter(ROOM_DEFAULTS.values())).keys())
+ROOM_REQUIRED_FIELDS = {'measurement', 'value_name', 'zigbee'}
+ROOM_OVERRIDE_MODES = ('auto', 'open', 'close')
 
 SCHEDULE_DEFAULTS = {
     'MorningHour': '05:50',
@@ -140,6 +150,44 @@ def _as_float(value):
     return number
 
 
+def _normalize_valves(value):
+    """Normalize zigbee addresses to a list of strings."""
+    if isinstance(value, str):
+        parts = value.replace(';', ',').split(',')
+        return [part.strip() for part in parts if part.strip()]
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    if value is None:
+        return []
+    raise ValueError(f'zigbee must be a string or list of addresses, got {value!r}')
+
+
+def _normalize_room_config(raw):
+    if isinstance(raw, str):
+        data = _loads(raw) if raw.strip() else {}
+    elif isinstance(raw, dict):
+        data = dict(raw)
+    else:
+        raise ValueError(f'room config must be an object, got {raw!r}')
+    if not isinstance(data, dict):
+        raise ValueError(f'room config must be an object, got {raw!r}')
+
+    result = dict(data)
+    result['enabled'] = _as_bool(result.get('enabled', True))
+    result['close_margin'] = _as_float(result.get('close_margin', 1.0))
+    override = str(result.get('override', 'auto') or 'auto').strip().lower()
+    result['override'] = override or 'auto'
+    result['override_until'] = _as_float(result.get('override_until', 0.0) or 0.0)
+    reason = result.get('override_reason', '')
+    result['override_reason'] = '' if reason is None else str(reason)
+    if 'zigbee' in result:
+        result['zigbee'] = _normalize_valves(result.get('zigbee'))
+    for key in ('measurement', 'value_name'):
+        if key in result and result[key] is not None:
+            result[key] = str(result[key]).strip()
+    return result
+
+
 def _as_bool(value):
     if isinstance(value, bool):
         return value
@@ -226,7 +274,7 @@ def _normalize_section(section, values):
         return result
     if section == 'rooms':
         for room, raw in values.items():
-            result[room] = json.dumps(_loads(raw), sort_keys=True)
+            result[room] = json.dumps(_normalize_room_config(raw), sort_keys=True)
         return result
     if section == 'manual':
         for key, value in values.items():
@@ -359,7 +407,7 @@ def validate_section(section, values):
                 errors.append('room names must be non-empty strings')
                 continue
             try:
-                room_config = _loads(raw)
+                room_config = _loads(raw) if not isinstance(raw, dict) else raw
             except (TypeError, ValueError):
                 errors.append(f'room {room!r} must be valid JSON')
                 continue
@@ -367,14 +415,52 @@ def validate_section(section, values):
                 errors.append(f'room {room!r} must be a JSON object')
                 continue
             extra = set(room_config) - ROOM_FIELDS
-            missing = ROOM_FIELDS - set(room_config)
+            missing = ROOM_REQUIRED_FIELDS - set(room_config)
             if extra:
                 errors.append(f'room {room!r} has unknown fields {sorted(extra)}')
             if missing:
                 errors.append(f'room {room!r} is missing fields {sorted(missing)}')
-            for key in ROOM_FIELDS & set(room_config):
-                if not isinstance(room_config[key], str) or not room_config[key].strip():
-                    errors.append(f'room {room!r}.{key} must be a non-empty string')
+            enabled = room_config.get('enabled', True)
+            try:
+                enabled = _as_bool(enabled)
+            except (TypeError, ValueError):
+                errors.append(f'room {room!r}.enabled must be a boolean')
+                enabled = True
+            for key in ('measurement', 'value_name'):
+                if key in room_config:
+                    value = room_config[key]
+                    if not isinstance(value, str) or (enabled and not value.strip()):
+                        errors.append(
+                            f'room {room!r}.{key} must be a non-empty string')
+            if 'zigbee' in room_config:
+                try:
+                    valves = _normalize_valves(room_config['zigbee'])
+                except (TypeError, ValueError) as exc:
+                    errors.append(f'room {room!r}.zigbee: {exc}')
+                    valves = []
+                if enabled and not valves:
+                    errors.append(f'room {room!r}.zigbee must contain at least one address')
+            if 'close_margin' in room_config:
+                try:
+                    margin = _as_float(room_config['close_margin'])
+                except (TypeError, ValueError):
+                    errors.append(f'room {room!r}.close_margin must be a number')
+                else:
+                    if margin < 0:
+                        errors.append(f'room {room!r}.close_margin must not be negative')
+            if 'override' in room_config:
+                if room_config['override'] not in ROOM_OVERRIDE_MODES:
+                    errors.append(
+                        f'room {room!r}.override must be one of {ROOM_OVERRIDE_MODES}')
+            if 'override_until' in room_config:
+                try:
+                    if _as_float(room_config['override_until']) < 0:
+                        errors.append(f'room {room!r}.override_until must not be negative')
+                except (TypeError, ValueError):
+                    errors.append(f'room {room!r}.override_until must be a number')
+            if 'override_reason' in room_config and not isinstance(
+                    room_config['override_reason'], str):
+                errors.append(f'room {room!r}.override_reason must be a string')
 
     elif section == 'manual':
         for key, value in values.items():
@@ -415,7 +501,8 @@ def read_section(section, connection=None):
     if allowed is None:
         # Rooms have dynamic names; exclude keys that belong to other sections.
         excluded = (TIME_FIELDS | SCHEDULE_ROOM_FIELDS
-                    | set(CONTROLLER_DEFAULTS) | set(WATER_DEFAULTS))
+                    | set(CONTROLLER_DEFAULTS) | set(WATER_DEFAULTS)
+                    | set(MANUAL_DEFAULTS))
     else:
         excluded = set()
 
@@ -545,7 +632,8 @@ def schedule_for_now(schedule, now=None):
 
 __all__ = [
     'PERIODS', 'DEFAULT_ROOMS', 'PERIOD_TIME_FIELDS', 'TIME_FIELDS',
-    'ROOM_FIELDS', 'ROOM_DEFAULTS', 'SCHEDULE_DEFAULTS',
+    'ROOM_FIELDS', 'ROOM_REQUIRED_FIELDS', 'ROOM_OVERRIDE_MODES',
+    'ROOM_DEFAULTS', 'SCHEDULE_DEFAULTS',
     'CONTROLLER_DEFAULTS', 'WATER_DEFAULTS', 'MANUAL_DEFAULTS', 'DEFAULTS',
     'SECTIONS',
     'ConfigError', 'validate_section', 'read_section', 'load_config',

@@ -318,7 +318,8 @@ function renderWater() {
     html += numberLabel('woda_off', 'Water setpoint (off)', water.woda_off,
                         'data-water-field');
     html += '</div><h3>Water boost</h3><div class="button-row">';
-    html += '<button onclick="waterOverride()">Boost to 55°C for 30 min</button>';
+    html += '<button onclick="waterOverride(30)">Boost to 55°C for 30 min</button>';
+    html += '<button onclick="waterOverride(60)">Boost to 55°C for 60 min</button>';
     const until = Number(water.override_until || 0);
     if (until > Date.now() / 1000) {
         html += '<button class="secondary" onclick="cancelWaterOverride()">' +
@@ -351,15 +352,16 @@ async function saveWater() {
     await putConfig('water', values);
 }
 
-async function waterOverride() {
-    const until = Math.floor(Date.now() / 1000) + 30 * 60;
+async function waterOverride(minutes) {
+    minutes = minutes || 30;
+    const until = Math.floor(Date.now() / 1000) + minutes * 60;
     const ok = await putConfig('water', {
         override_until: until,
         override_temp: 55
     });
     if (ok) {
         refreshStatus();
-        toast('Water boost active: 55°C for 30 min');
+        toast('Water boost active: 55°C for ' + minutes + ' min');
     }
 }
 
@@ -374,17 +376,30 @@ async function cancelWaterOverride() {
 function renderRooms() {
     const rooms = CONFIG.rooms || {};
     let html = '<h2>Rooms</h2>';
-    html += '<p class="hint">Maps each room to its Influx measurement, value field ' +
-            'and Zigbee2MQTT device address.</p>';
-    html += '<table><thead><tr><th>Room</th><th>Measurement</th><th>Value name</th>' +
-            '<th>Zigbee address</th></tr></thead><tbody>';
+    html += '<p class="hint">Maps each room to its Influx measurement, value field, ' +
+            'Zigbee2MQTT valve address(es) and valve close margin (temperature above ' +
+            'setpoint at which the valve closes). Separate multiple valve addresses ' +
+            'with commas. Disabled rooms are ignored by the controller.</p>';
+    html += '<table><thead><tr><th>Room</th><th>Enabled</th><th>Measurement</th>' +
+            '<th>Value name</th><th>Valve addresses (zigbee)</th>' +
+            '<th>Close margin (°C)</th></tr></thead><tbody>';
     Object.keys(rooms).forEach(room => {
         const config = parseJson(rooms[room], {});
+        const zigbee = Array.isArray(config.zigbee)
+            ? config.zigbee.join(', ') : (config.zigbee || '');
         html += '<tr><th>' + esc(room) + '</th>';
-        ['measurement', 'value_name', 'zigbee'].forEach(field => {
-            html += '<td><input data-room="' + esc(room) + '" data-room-field="' +
-                    field + '" value="' + esc(config[field]) + '"></td>';
-        });
+        html += '<td><input type="checkbox" data-room="' + esc(room) +
+                '" data-room-field="enabled"' +
+                (config.enabled !== false ? ' checked' : '') + '></td>';
+        html += '<td><input data-room="' + esc(room) + '" data-room-field="measurement" value="' +
+                esc(config.measurement) + '"></td>';
+        html += '<td><input data-room="' + esc(room) + '" data-room-field="value_name" value="' +
+                esc(config.value_name) + '"></td>';
+        html += '<td><input data-room="' + esc(room) + '" data-room-field="zigbee" value="' +
+                esc(zigbee) + '"></td>';
+        html += '<td><input type="number" step="0.1" min="0" data-room="' + esc(room) +
+                '" data-room-field="close_margin" value="' +
+                esc(config.close_margin !== undefined ? config.close_margin : 1.0) + '"></td>';
         html += '</tr>';
     });
     html += '</tbody></table>';
@@ -396,10 +411,58 @@ async function saveRooms() {
     const values = {};
     $$('[data-room]', $('#tab-rooms')).forEach(input => {
         const room = input.dataset.room;
+        const field = input.dataset.roomField;
         if (!values[room]) values[room] = {};
-        values[room][input.dataset.roomField] = input.value;
+        if (field === 'enabled') {
+            values[room][field] = input.checked;
+        } else if (field === 'close_margin') {
+            values[room][field] = parseFloat(input.value || '0');
+        } else if (field === 'zigbee') {
+            values[room][field] = input.value.split(/[;,]/)
+                .map(item => item.trim()).filter(Boolean);
+        } else {
+            values[room][field] = input.value;
+        }
     });
     await putConfig('rooms', values);
+}
+
+async function roomOverride(room, action, minutes, reason) {
+    try {
+        const response = await fetch('/api/override', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                room: room,
+                action: action,
+                minutes: minutes,
+                reason: reason || ''
+            })
+        });
+        const data = await response.json();
+        if (!response.ok) {
+            toast((data.errors || [data.error || 'override failed']).join('; '), true);
+            return false;
+        }
+        toast(action === 'auto' ? 'Override cleared' :
+              ('Valve override: ' + action + ' (' + room + ')'));
+        refreshStatus();
+        return true;
+    } catch (err) {
+        toast(String(err), true);
+        return false;
+    }
+}
+
+async function boilerOverride(mode, minutes) {
+    const values = { mode: mode, until: 0, reason: '' };
+    if (mode !== 'auto') {
+        values.until = Math.floor(Date.now() / 1000) + minutes * 60;
+        values.reason = 'UI ' + mode + ' ' + minutes + ' min';
+    }
+    if (mode === 'boost') values.boost_settemp = 55;
+    const ok = await putConfig('manual', values);
+    if (ok) refreshStatus();
 }
 
 async function refreshStatus() {
@@ -422,8 +485,10 @@ function renderStatus(data) {
 
     const water = data.water || {};
     html += '<h3>Water</h3><div class="button-row">';
-    html += '<button onclick="waterOverride()">Boost water to ' +
+    html += '<button onclick="waterOverride(30)">Boost water to ' +
             esc(water.override_temp || 55) + '°C for 30 min</button>';
+    html += '<button onclick="waterOverride(60)">Boost water to ' +
+            esc(water.override_temp || 55) + '°C for 60 min</button>';
     if (water.override_active) {
         html += '<button class="secondary" onclick="cancelWaterOverride()">' +
                 'Cancel boost</button>';
@@ -436,13 +501,56 @@ function renderStatus(data) {
     }
     html += '</div>';
 
-    html += '<h3>Rooms</h3><table><thead><tr><th>Room</th><th>Temperature</th>' +
-            '<th>Age</th><th>Measurement</th></tr></thead><tbody>';
+    const manual = data.manual || {};
+    html += '<h3>Manual boiler override</h3><div class="button-row">';
+    html += '<button onclick="boilerOverride(\'off\', 30)">Boiler OFF 30 min</button>';
+    html += '<button onclick="boilerOverride(\'off\', 60)">Boiler OFF 60 min</button>';
+    html += '<button onclick="boilerOverride(\'boost\', 30)">Boost 30 min</button>';
+    html += '<button onclick="boilerOverride(\'boost\', 60)">Boost 60 min</button>';
+    html += '<button class="secondary" onclick="boilerOverride(\'auto\', 0)">Auto</button>';
+    if (manual.active) {
+        html += '<span class="ok">Manual ' + esc(manual.mode) +
+                (manual.until ? ' until ' + esc(new Date(manual.until * 1000)
+                    .toLocaleTimeString()) : '') +
+                (manual.reason ? ' (' + esc(manual.reason) + ')' : '') + '</span>';
+    } else {
+        html += '<span class="hint">No boiler override</span>';
+    }
+    html += '</div>';
+
+    html += '<h3>Rooms</h3><div class="button-row">';
+    html += '<button onclick="roomOverride(\'all\', \'close\', 30, \'all rooms\')">' +
+            'Close all valves 30 min</button>';
+    html += '<button onclick="roomOverride(\'all\', \'close\', 60, \'all rooms\')">' +
+            'Close all valves 60 min</button>';
+    html += '<button class="secondary" onclick="roomOverride(\'all\', \'auto\', 0, \'\')">' +
+            'Clear all room overrides</button>';
+    html += '</div>';
+    html += '<table><thead><tr><th>Room</th><th>Enabled</th><th>Temperature</th>' +
+            '<th>Age</th><th>Close margin</th><th>Valves</th><th>Override</th>' +
+            '<th>Actions</th></tr></thead><tbody>';
     Object.keys(data.rooms || {}).forEach(room => {
         const info = data.rooms[room];
-        html += '<tr class="' + (info.stale ? 'stale' : '') + '"><th>' + esc(room) +
-                '</th><td>' + esc(info.value) + '</td><td>' + fmtAge(info.age_s) +
-                '</td><td>' + esc(info.measurement) + '</td></tr>';
+        const zigbee = Array.isArray(info.zigbee) ? info.zigbee.join(', ') : (info.zigbee || '');
+        const overrideText = info.override_active
+            ? (info.override + (info.override_until
+                ? ' until ' + new Date(info.override_until * 1000).toLocaleTimeString()
+                : '') + (info.override_reason ? ' (' + info.override_reason + ')' : ''))
+            : 'auto';
+        const r = esc(room);
+        html += '<tr class="' + (info.stale ? 'stale' : '') + '"><th>' + r + '</th><td>' +
+                (info.enabled ? 'yes' : 'no') + '</td><td>' + esc(info.value) +
+                '</td><td>' + fmtAge(info.age_s) + '</td><td>' +
+                esc(info.close_margin) + ' °C</td><td>' + esc(zigbee) +
+                '</td><td>' + esc(overrideText) + '</td><td>' +
+                '<button class="secondary" onclick="roomOverride(\'' + r +
+                '\', \'close\', 30, \'window open\')">Close 30m</button> ' +
+                '<button class="secondary" onclick="roomOverride(\'' + r +
+                '\', \'close\', 60, \'window open\')">Close 60m</button> ' +
+                '<button class="secondary" onclick="roomOverride(\'' + r +
+                '\', \'open\', 30, \'manual\')">Open 30m</button> ' +
+                '<button class="secondary" onclick="roomOverride(\'' + r +
+                '\', \'auto\', 0, \'\')">Auto</button></td></tr>';
     });
     html += '</tbody></table>';
 
@@ -496,7 +604,7 @@ function renderStatus(data) {
         if (rooms.size) {
             html += '<table><thead><tr><th>Room</th><th>Temp</th><th>Age</th>' +
                     '<th>Setpoint</th><th>Diff</th><th>Stale</th><th>Action</th>' +
-                    '</tr></thead><tbody>';
+                    '<th>Override</th></tr></thead><tbody>';
             rooms.forEach(room => {
                 html += '<tr class="' + (decision[room + '_stale'] ? 'stale' : '') +
                         '"><th>' + esc(room) + '</th><td>' +
@@ -505,7 +613,8 @@ function renderStatus(data) {
                         esc(decision[room + '_setpoint']) + '</td><td>' +
                         esc(decision[room + '_diff']) + '</td><td>' +
                         (decision[room + '_stale'] ? 'yes' : 'no') + '</td><td>' +
-                        esc(decision[room + '_action']) + '</td></tr>';
+                        esc(decision[room + '_action']) + '</td><td>' +
+                        esc(decision[room + '_override'] || 'auto') + '</td></tr>';
             });
             html += '</tbody></table>';
         }

@@ -55,6 +55,8 @@ def fetch_temps(config):
             log.exception('invalid config for room %s', room)
             latest[room] = {'value': None, 'age_s': None}
             continue
+        if room_config.get('enabled', True) is False:
+            continue
         measurement = room_config.get('measurement')
         value_name = room_config.get('value_name', 'value')
         if outdoor_measurement and measurement == outdoor_measurement:
@@ -102,11 +104,17 @@ def fetch_outdoor(config):
     }
 
 
-def _zigbee_address(rooms_config, room):
+def _zigbee_addresses(rooms_config, room):
     try:
-        return _room_config(rooms_config.get(room, {})).get('zigbee')
+        value = _room_config(rooms_config.get(room, {})).get('zigbee')
     except (TypeError, ValueError):
-        return None
+        return []
+    if isinstance(value, str):
+        parts = value.replace(';', ',').split(',')
+        return [part.strip() for part in parts if part.strip()]
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
 
 
 def publish_valves(config, decision, last_valves, config_changed):
@@ -117,23 +125,28 @@ def publish_valves(config, decision, last_valves, config_changed):
         if not config_changed and last_valves.get(room) == action:
             continue
 
-        address = _zigbee_address(config['rooms'], room)
-        if not address:
+        addresses = _zigbee_addresses(config['rooms'], room)
+        if not addresses:
             log.error('no zigbee address configured for room %s', room)
             continue
 
         message = json.dumps({'current_heating_setpoint': str(entry['target'])})
-        topic = f'zigbee2mqtt/{address}/set'
         if DRY_RUN:
-            log.info('[DRY_RUN] %s -> %s', topic, message)
+            for address in addresses:
+                log.info('[DRY_RUN] zigbee2mqtt/%s/set -> %s', address, message)
             last_valves[room] = action
             continue
 
         client = get_mqtt_client()
         if client is None:
             continue
-        if publish(client, topic, message):
-            log.info('valve %s: %s (setpoint %s -> %s)', room, action,
+        published_all = True
+        for address in addresses:
+            if not publish(client, f'zigbee2mqtt/{address}/set', message):
+                published_all = False
+        if published_all:
+            log.info('valve %s (%s): %s (setpoint %s -> %s)', room,
+                     ','.join(addresses), action,
                      entry['setpoint'], entry['target'])
             last_valves[room] = action
 
@@ -208,6 +221,8 @@ def decision_fields(decision, loop_number):
             fields[f'{room}_valve'] = entry['valve']
         if entry.get('target') is not None:
             fields[f'{room}_target'] = float(entry['target'])
+        if entry.get('override'):
+            fields[f'{room}_override'] = str(entry['override'])
     return fields
 
 

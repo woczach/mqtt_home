@@ -101,6 +101,69 @@ def api_put_config():
         return flask.jsonify({'error': str(exc)}), 500
 
 
+@app.post('/api/override')
+def api_override():
+    payload = flask.request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return flask.jsonify({'errors': ['request body must be a JSON object']}), 400
+
+    action = str(payload.get('action', 'auto')).strip().lower()
+    if action not in ('auto', 'open', 'close'):
+        return flask.jsonify({'errors': ["action must be one of 'auto', 'open', 'close'"]}), 400
+    room = str(payload.get('room', 'all')).strip()
+    reason = str(payload.get('reason', '') or '')
+    try:
+        minutes = float(payload.get('minutes', 30 if action != 'auto' else 0) or 0)
+    except (TypeError, ValueError):
+        return flask.jsonify({'errors': ['minutes must be a number']}), 400
+    if minutes < 0:
+        return flask.jsonify({'errors': ['minutes must not be negative']}), 400
+
+    try:
+        config = load_config(connection)
+    except Exception as exc:
+        log.exception('could not read config for override')
+        return flask.jsonify({'error': str(exc)}), 500
+
+    rooms = list(config['rooms'].keys())
+    if room.lower() in ('all', '*'):
+        targets = rooms
+    else:
+        matches = [name for name in rooms if name.lower() == room.lower()]
+        if not matches:
+            return flask.jsonify(
+                {'errors': [f'unknown room {room!r}; use one of {rooms} or "all"']}), 400
+        targets = matches
+
+    until = 0.0
+    if action != 'auto' and minutes > 0:
+        until = datetime.now(timezone.utc).timestamp() + minutes * 60
+    values = {
+        name: {
+            'override': action,
+            'override_until': until,
+            'override_reason': '' if action == 'auto' else reason,
+        }
+        for name in targets
+    }
+    try:
+        save_config(connection, 'rooms', values)
+    except ConfigError as exc:
+        log.warning('rejected room override: %s', exc.errors)
+        return flask.jsonify({'errors': exc.errors}), 400
+    except Exception as exc:
+        log.exception('could not save room override')
+        return flask.jsonify({'error': str(exc)}), 500
+
+    return flask.jsonify({
+        'ok': True,
+        'action': action,
+        'until': until,
+        'rooms': targets,
+        'config': load_config(connection),
+    })
+
+
 @app.get('/api/status')
 def api_status():
     try:
@@ -118,15 +181,26 @@ def api_status():
     for room, raw in config['rooms'].items():
         try:
             room_config = _loads(raw)
-            measurement = room_config['measurement']
+            measurement = room_config.get('measurement', '')
             value_name = room_config.get('value_name', 'value')
         except (TypeError, ValueError, KeyError):
             log.exception('invalid room config for %s', room)
             rooms[room] = {'measurement': None, 'value': None, 'time': None,
                            'age_s': None, 'stale': True}
             continue
-        latest = _latest_measurement(measurement, value_name, now)
+        if measurement:
+            latest = _latest_measurement(measurement, value_name, now)
+        else:
+            latest = {'value': None, 'time': None, 'age_s': None}
         age = latest['age_s']
+        zigbee = room_config.get('zigbee', [])
+        if isinstance(zigbee, str):
+            zigbee = [part.strip() for part in zigbee.replace(';', ',').split(',')
+                      if part.strip()]
+        elif not isinstance(zigbee, list):
+            zigbee = []
+        override = str(room_config.get('override', 'auto') or 'auto').strip().lower()
+        override_until = float(room_config.get('override_until', 0) or 0)
         rooms[room] = {
             'measurement': measurement,
             'value': latest['value'],
@@ -134,6 +208,15 @@ def api_status():
             'age_s': age,
             'stale': (age is None or age > max_age
                       or (outdoor_measurement and measurement == outdoor_measurement)),
+            'enabled': bool(room_config.get('enabled', True)),
+            'zigbee': zigbee,
+            'close_margin': float(room_config.get('close_margin', 1.0)),
+            'override': override,
+            'override_until': override_until,
+            'override_reason': str(room_config.get('override_reason', '') or ''),
+            'override_active': (override in ('open', 'close')
+                                and (override_until <= 0
+                                     or override_until > now.timestamp())),
         }
 
     boiler = {}
