@@ -128,12 +128,13 @@ def _lp_value(value):
 
 
 def _write_point(args, section, fields):
-    parts = [f'config,section={_escape_tag(section)}']
+    field_parts = []
     for key, value in fields.items():
         if value is None:
             continue
-        parts.append(f'{_escape_field_key(key)}={_lp_value(value)}')
-    body = (' '.join(parts) + '\n').encode()
+        field_parts.append(f'{_escape_field_key(key)}={_lp_value(value)}')
+    body = (f'config,section={_escape_tag(section)} '
+            + ','.join(field_parts) + '\n').encode()
     params = {'db': args.db}
     if args.user:
         params['u'] = args.user
@@ -147,6 +148,9 @@ def _write_point(args, section, fields):
         with urllib.request.urlopen(request, timeout=15) as response:
             if response.status not in (200, 204):
                 raise RuntimeError(f'InfluxDB write returned {response.status}')
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors='replace')
+        raise RuntimeError(f'InfluxDB write failed: {exc}: {detail}') from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f'InfluxDB write failed: {exc}') from exc
 
