@@ -7,7 +7,8 @@ only values that are still in the old format:
 - rooms: ensures enabled/close_margin/override fields exist, zigbee is a list,
   Kuchnia/Sypialnia are disabled and Salon has both valves (Salon + Jadalnia);
 - controller: ensures podiff/jodiff are modifier tables (small °C offsets)
-  instead of old absolute boiler temperatures;
+  instead of old absolute boiler temperatures, and valve_off_temp is 5°C
+  instead of the old 16°C;
 - manual: ensures the manual override section exists with defaults.
 
 Existing custom values are preserved. The script is idempotent and uses only
@@ -66,6 +67,7 @@ ROOM_DEFAULTS = {
 
 PODIFF_DEFAULT = {'-0.1': 2, '-0.2': 5, '-0.5': 10}
 JODIFF_DEFAULT = {'-0.1': 2, '-0.2': 5, '-0.5': 10}
+VALVE_OFF_TEMP_DEFAULT = 5.0
 MANUAL_DEFAULTS = {
     'mode': 'auto',
     'until': 0.0,
@@ -288,6 +290,15 @@ def migrate_controller(args, stored):
     stored = stored or {}
     new = dict(stored)
     descriptions = []
+    valve_off = new.get('valve_off_temp')
+    try:
+        legacy_valve_off = valve_off is None or float(valve_off) == 16.0
+    except (TypeError, ValueError):
+        legacy_valve_off = valve_off is None
+    if legacy_valve_off:
+        new['valve_off_temp'] = VALVE_OFF_TEMP_DEFAULT
+        descriptions.append(
+            f'valve_off_temp: {valve_off!r} -> {VALVE_OFF_TEMP_DEFAULT}')
     if not _is_modifier_table(new.get('podiff')):
         new['podiff'] = json.dumps(PODIFF_DEFAULT, sort_keys=True)
         descriptions.append('podiff: absolute values -> modifier defaults '

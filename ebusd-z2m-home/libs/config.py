@@ -66,7 +66,7 @@ SCHEDULE_DEFAULTS = {
 }
 
 CONTROLLER_DEFAULTS = {
-    'valve_off_temp': 16.0,
+    'valve_off_temp': 5.0,
     'valve_on_temp': 24.0,
     'settemp_min': 40.0,
     'podiff': json.dumps({'-0.1': 2, '-0.2': 5, '-0.5': 10}, sort_keys=True),

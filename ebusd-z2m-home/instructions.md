@@ -170,7 +170,7 @@ section (overwrite on save). Fields:
     newest `time_measurement` point if it exists; frontend/controller read ONLY `config/*`.
   - 0.0 = off (existing convention).
 - `controller`:
-  `valve_off_temp` (16.0), `valve_on_temp` (24.0),
+  `valve_off_temp` (5.0), `valve_on_temp` (24.0),
   `settemp_min` (40) — boiler fallback setpoint when nothing valid,
   `podiff` (JSON string: `{"-0.1":2,"-0.2":5,"-0.5":10}` — threshold:modifier °C, added to the curve/base setpoint),
   `jodiff` (JSON string: `{"-0.1":2,"-0.2":5,"-0.5":10}`),
